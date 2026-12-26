@@ -39,7 +39,6 @@ class Main(unittest.TestCase):
     def test_every_address_is_blocked_outgoing(self):
         self.assertEqual(blocked("Out"), ["192.0.2.1", "192.0.2.2"])
 
-    @unittest.expectedFailure  # outgoing() reads the list to its end, so incoming() finds nothing left
     def test_every_address_is_blocked_incoming(self):
         self.assertEqual(blocked("In"), ["192.0.2.1", "192.0.2.2"])
 

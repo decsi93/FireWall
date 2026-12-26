@@ -7,7 +7,8 @@ from threading import Thread
 response = get("https://feodotracker.abuse.ch/downloads/ipblocklist.csv").text
 run(["powershell", "-Command", "netsh advfirewall firewall delete rule name='BadIP'"])
 
-myCSV = reader(filter(lambda x: not x.startswith("#"), response.splitlines()))
+# A list, as both outgoing() and incoming() go through it.
+myCSV = list(reader(filter(lambda x: not x.startswith("#"), response.splitlines())))
 
 
 def outgoing():
