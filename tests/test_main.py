@@ -20,7 +20,7 @@ CSV = """# Feodo Tracker blocklist
 
 def commands() -> list[str]:
     """The PowerShell commands main.py would run for this blocklist, in order."""
-    requests = SimpleNamespace(get=lambda url: SimpleNamespace(text=CSV))
+    requests = SimpleNamespace(get=lambda url, timeout: SimpleNamespace(text=CSV))
     with mock.patch.dict(sys.modules, requests=requests), mock.patch("subprocess.run") as run:
         runpy.run_path(str(MAIN))
     return [call.args[0][-1] for call in run.call_args_list]

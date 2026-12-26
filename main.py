@@ -4,7 +4,7 @@ from subprocess import run
 from threading import Thread
 
 # source = Abuse CH
-response = get("https://feodotracker.abuse.ch/downloads/ipblocklist.csv").text
+response = get("https://feodotracker.abuse.ch/downloads/ipblocklist.csv", timeout=30).text
 run(["powershell", "-Command", "netsh advfirewall firewall delete rule name='BadIP'"])
 
 # A list, as both outgoing() and incoming() go through it.
