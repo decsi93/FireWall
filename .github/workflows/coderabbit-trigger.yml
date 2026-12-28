@@ -26,7 +26,7 @@ jobs:
 
             const isCodeRabbit = (user) => {
               const login = (user?.login || '').toLowerCase();
-              return login.startsWith('coderabbitai');
+              return ['coderabbitai', 'coderabbitai[bot]'].includes(login);
             };
 
             const issueComments = await github.paginate(
