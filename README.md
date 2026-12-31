@@ -5,14 +5,14 @@ Features:
 
 Retrieves the latest IP blocklist from Abuse CH
 Filters out comment lines in the CSV data
-Uses multithreading for concurrent outgoing and incoming rule creation
+Checks that the list holds only IP addresses
+Keeps the old rules if the download fails, and names every address that couldn't be blocked
 Provides a .bat file for easy execution with the -a argument to activate blocking
 Requirements
 
 Python 3 (tested with 3.12 versions)
 requests library (pip install requests)
 subprocess library (included in the standard library)
-threading library (included in the standard library)
 Windows PowerShell (pre-installed on Windows systems)
 Installation
 
