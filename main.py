@@ -62,11 +62,11 @@ def firewall(*arguments: str) -> int | None:
 
 
 def delete_rules() -> bool:
-    """Delete the rules of the last run. Return whether that ended in time.
+    """Delete the rules of the last run. Return whether none are left.
 
-    The exit code says nothing: it is also 1 if there were no rules.
+    Deleting fails for any reason and also if there were no rules. Showing them fails only if there are none.
     """
-    return firewall("delete", "rule", RULE) is not None
+    return firewall("delete", "rule", RULE) is not None and firewall("show", "rule", RULE) == 1
 
 
 def block(address: str, direction: str) -> bool:

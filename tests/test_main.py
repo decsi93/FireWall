@@ -26,18 +26,20 @@ class DownloadError(Exception):
     """Stands in for the error that requests raises for a status such as 503."""
 
 
-def works(_command: str) -> int:
-    return 0
+def works(command: str) -> int:
+    """The exit code of netsh if all goes well. It is 1 for show, because no rules are left to show."""
+    return int(" show " in command)
 
 
 def stand_ins(
-    csv: str = CSV, *, status_ok: bool = True, exit_code: Callable[[str], int] = works
+    csv: str | bytes = CSV, *, status_ok: bool = True, exit_code: Callable[[str], int] = works
 ) -> tuple[mock.Mock, mock.Mock]:
     """Stand-ins for requests.get and subprocess.run. exit_code gets each netsh command."""
+    content = csv.encode() if isinstance(csv, str) else csv
     response = mock.MagicMock()
     response.__enter__.return_value = response
     response.iter_content.side_effect = lambda size: (
-        csv.encode()[start : start + size] for start in range(0, len(csv), size)
+        content[start : start + size] for start in range(0, len(content), size)
     )
     response.raise_for_status.side_effect = None if status_ok else DownloadError
     get = mock.Mock(return_value=response)
@@ -85,9 +87,10 @@ class Main(unittest.TestCase):
     def test_old_rules_go_first(self) -> None:
         get, run = stand_ins()
         start(get, run)
-        first, *others = commands(run)
+        first, second, *others = commands(run)
         self.assertTrue(first.endswith("advfirewall firewall delete rule name=BadIP"), first)
-        self.assertFalse([c for c in others if "delete" in c])
+        self.assertTrue(second.endswith("advfirewall firewall show rule name=BadIP"), second)
+        self.assertEqual(len([c for c in others if " add rule name=BadIP " in c]), len(others))
 
     def test_every_address_is_blocked_outgoing(self) -> None:
         self.assertEqual(blocked("out"), ["192.0.2.1", "192.0.2.2"])
@@ -117,7 +120,13 @@ class Main(unittest.TestCase):
     def test_a_list_without_addresses_only_deletes_the_old_rules(self) -> None:
         get, run = stand_ins('"first_seen_utc","dst_ip","dst_port"\n# END\n')
         start(get, run)
-        self.assertEqual(len(commands(run)), 1)
+        self.assertEqual(len(commands(run)), 2)
+
+    def test_empty_lines_are_skipped_and_addresses_written_the_short_way(self) -> None:
+        text = CSV.replace("192.0.2.1", "2001:DB8:0:0:0:0:0:1").replace('"8080"\n', '"8080"\n\n')
+        get, run = stand_ins(text)
+        start(get, run)
+        self.assertEqual([c.split("remoteip=")[1] for c in commands(run)[2:4]], ["2001:db8::1", "192.0.2.2"])
 
 
 class Failures(unittest.TestCase):
@@ -131,7 +140,7 @@ class Failures(unittest.TestCase):
         longest = CSV + "#" * (1_000_000 - len(CSV))
         get, run = stand_ins(longest)
         start(get, run)
-        self.assertEqual(len(commands(run)), 5)
+        self.assertEqual(len(commands(run)), 6)
         get, run = stand_ins(longest + "#")
         with self.assertRaisesRegex(ValueError, "more than 1000000 bytes"):
             start(get, run)
@@ -151,16 +160,30 @@ class Failures(unittest.TestCase):
                 start(get, run)
             run.assert_not_called()
 
+    def test_text_that_is_not_utf_8_keeps_the_old_rules(self) -> None:
+        get, run = stand_ins(CSV.encode() + b"# caf\xe9\n")
+        with self.assertRaises(UnicodeDecodeError):
+            start(get, run)
+        run.assert_not_called()
+
     def test_no_old_rules_is_no_failure(self) -> None:
-        get, run = stand_ins(exit_code=lambda command: int("delete" in command))
+        get, run = stand_ins(exit_code=lambda command: int(" delete " in command or " show " in command))
         start(get, run)
-        self.assertEqual(len(commands(run)), 5)
+        self.assertEqual(len(commands(run)), 6)
+
+    def test_old_rules_that_cannot_be_deleted_are_reported_and_the_new_ones_added(self) -> None:
+        get, run = stand_ins(exit_code=lambda command: int(" delete " in command))
+        with self.assertRaises(SystemExit) as stopped:
+            start(get, run)
+        message = "Some old rules may still be there. Was this started as an administrator?"
+        self.assertEqual(str(stopped.exception), message)
+        self.assertEqual(len(commands(run)), 6)
 
     def test_old_rules_that_take_too_long_do_not_stop_the_new_ones(self) -> None:
         def exit_code(command: str) -> int:
             if "delete" in command:
                 raise subprocess.TimeoutExpired(command, 30)
-            return 0
+            return works(command)
 
         get, run = stand_ins(exit_code=exit_code)
         with self.assertRaises(SystemExit) as stopped:
@@ -173,13 +196,13 @@ class Failures(unittest.TestCase):
         def exit_code(command: str) -> int:
             if "dir=in" in command and "192.0.2.2" in command:
                 raise subprocess.TimeoutExpired(command, 30)
-            return int("dir=out" in command and "192.0.2.1" in command)
+            return works(command) or int("dir=out" in command and "192.0.2.1" in command)
 
         get, run = stand_ins(exit_code=exit_code)
         with self.assertRaises(SystemExit) as stopped:
             start(get, run)
         self.assertIn("Not blocked: 192.0.2.1 out, 192.0.2.2 in.", str(stopped.exception))
-        self.assertEqual(len(commands(run)), 5)
+        self.assertEqual(len(commands(run)), 6)
 
 
 if __name__ == "__main__":
