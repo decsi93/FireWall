@@ -12,14 +12,27 @@ from requests import get
 URL = "https://feodotracker.abuse.ch/downloads/ipblocklist.csv"
 RULE = "name=BadIP"
 TIMEOUT = 30  # seconds, for the download and for each firewall command
+MAX_SIZE = 1_000_000  # bytes of the blocklist, which has some hundred bytes per address
+CHUNK = 65_536  # bytes
 MAX_PATH = 260  # the longest path that Windows gives
 
 
-def download() -> list[str]:
-    """Return the addresses on the blocklist. Raise if the answer is an error or holds something else."""
-    response = get(URL, timeout=TIMEOUT)
-    response.raise_for_status()
-    rows = list(reader(line for line in response.text.splitlines() if line and not line.startswith("#")))
+def download() -> str:
+    """Return the text of the blocklist. Raise if the answer is an error or longer than the maximum."""
+    content = b""
+    with get(URL, timeout=TIMEOUT, stream=True) as response:
+        response.raise_for_status()
+        for chunk in response.iter_content(CHUNK):
+            content += chunk
+            if len(content) > MAX_SIZE:
+                message = f"The blocklist has more than {MAX_SIZE} bytes"
+                raise ValueError(message)
+    return content.decode("utf-8")
+
+
+def read_addresses(text: str) -> list[str]:
+    """Return the addresses on the blocklist. Raise if it holds something else."""
+    rows = list(reader(line for line in text.splitlines() if line and not line.startswith("#")))
     if not rows or "dst_ip" not in rows[0]:
         message = "The blocklist has no column dst_ip"
         raise ValueError(message)
@@ -63,7 +76,7 @@ def block(address: str, direction: str) -> bool:
 
 def main() -> None:
     """Replace the rules of the last run with one for each address and direction."""
-    addresses = download()  # first, so that a failed download leaves the old rules in place
+    addresses = read_addresses(download())  # first, so that a failed download leaves the old rules in place
     problems = [] if delete_rules() else ["Some old rules may still be there."]
     failed = [
         f"{address} {direction}"

@@ -34,8 +34,13 @@ def stand_ins(
     csv: str = CSV, *, status_ok: bool = True, exit_code: Callable[[str], int] = works
 ) -> tuple[mock.Mock, mock.Mock]:
     """Stand-ins for requests.get and subprocess.run. exit_code gets each netsh command."""
-    status = mock.Mock(side_effect=None if status_ok else DownloadError)
-    get = mock.Mock(return_value=SimpleNamespace(text=csv, raise_for_status=status))
+    response = mock.MagicMock()
+    response.__enter__.return_value = response
+    response.iter_content.side_effect = lambda size: (
+        csv.encode()[start : start + size] for start in range(0, len(csv), size)
+    )
+    response.raise_for_status.side_effect = None if status_ok else DownloadError
+    get = mock.Mock(return_value=response)
 
     def answer(command: list[str], **_options: object) -> SimpleNamespace:
         return SimpleNamespace(returncode=exit_code(" ".join(command)))
@@ -119,6 +124,16 @@ class Failures(unittest.TestCase):
     def test_a_failed_download_keeps_the_old_rules(self) -> None:
         get, run = stand_ins(status_ok=False)
         with self.assertRaises(DownloadError):
+            start(get, run)
+        run.assert_not_called()
+
+    def test_a_list_at_the_maximum_is_read_and_a_longer_one_keeps_the_old_rules(self) -> None:
+        longest = CSV + "#" * (1_000_000 - len(CSV))
+        get, run = stand_ins(longest)
+        start(get, run)
+        self.assertEqual(len(commands(run)), 5)
+        get, run = stand_ins(longest + "#")
+        with self.assertRaisesRegex(ValueError, "more than 1000000 bytes"):
             start(get, run)
         run.assert_not_called()
 
