@@ -42,10 +42,10 @@ def stand_ins(
     return get, mock.Mock(side_effect=answer)
 
 
-def start(get: mock.Mock, run: mock.Mock) -> None:
-    """Runs main.py with these stand-ins."""
+def start(get: mock.Mock, run: mock.Mock, name: str = "__main__") -> None:
+    """Runs main.py with these stand-ins, or imports it if the name is another one."""
     with mock.patch.dict(sys.modules, requests=SimpleNamespace(get=get)), mock.patch("subprocess.run", run):
-        runpy.run_path(str(MAIN), run_name="__main__")
+        runpy.run_path(str(MAIN), run_name=name)
 
 
 def commands(run: mock.Mock) -> list[str]:
@@ -60,6 +60,12 @@ def blocked(direction: str) -> list[str]:
 
 
 class Main(unittest.TestCase):
+    def test_importing_it_does_nothing(self) -> None:
+        get, run = stand_ins()
+        start(get, run, "main")
+        get.assert_not_called()
+        run.assert_not_called()
+
     def test_old_rules_go_first(self) -> None:
         get, run = stand_ins()
         start(get, run)
