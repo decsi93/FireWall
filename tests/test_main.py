@@ -3,6 +3,7 @@
 python3 -m unittest discover -s tests
 """
 
+import ctypes
 import runpy
 import subprocess
 import sys
@@ -32,31 +33,41 @@ def works(_command: str) -> int:
 def stand_ins(
     csv: str = CSV, *, status_ok: bool = True, exit_code: Callable[[str], int] = works
 ) -> tuple[mock.Mock, mock.Mock]:
-    """Stand-ins for requests.get and subprocess.run. exit_code gets each PowerShell command."""
+    """Stand-ins for requests.get and subprocess.run. exit_code gets each netsh command."""
     status = mock.Mock(side_effect=None if status_ok else DownloadError)
     get = mock.Mock(return_value=SimpleNamespace(text=csv, raise_for_status=status))
 
     def answer(command: list[str], **_options: object) -> SimpleNamespace:
-        return SimpleNamespace(returncode=exit_code(command[-1]))
+        return SimpleNamespace(returncode=exit_code(" ".join(command)))
 
     return get, mock.Mock(side_effect=answer)
 
 
-def start(get: mock.Mock, run: mock.Mock, name: str = "__main__") -> None:
-    """Runs main.py with these stand-ins, or imports it if the name is another one."""
-    with mock.patch.dict(sys.modules, requests=SimpleNamespace(get=get)), mock.patch("subprocess.run", run):
+def start(get: mock.Mock, run: mock.Mock, name: str = "__main__", folder: str = r"C:\Windows\System32") -> None:
+    """Runs main.py with these stand-ins, or imports it if the name is another one. Windows names this folder."""
+
+    def system_folder(buffer: ctypes.Array[ctypes.c_wchar], _size: int) -> int:
+        buffer.value = folder
+        return len(folder)
+
+    windows = SimpleNamespace(kernel32=SimpleNamespace(GetSystemDirectoryW=system_folder))
+    with (
+        mock.patch.dict(sys.modules, requests=SimpleNamespace(get=get)),
+        mock.patch("subprocess.run", run),
+        mock.patch("ctypes.windll", windows, create=True),
+    ):
         runpy.run_path(str(MAIN), run_name=name)
 
 
 def commands(run: mock.Mock) -> list[str]:
-    """The PowerShell commands, in order."""
-    return [call.args[0][-1] for call in run.call_args_list]
+    """The netsh commands, in order."""
+    return [" ".join(call.args[0]) for call in run.call_args_list]
 
 
 def blocked(direction: str) -> list[str]:
     get, run = stand_ins()
     start(get, run)
-    return [c.split("RemoteIP=")[1] for c in commands(run) if f"Dir={direction} " in c]
+    return [c.split("remoteip=")[1] for c in commands(run) if f"dir={direction} action=block " in c]
 
 
 class Main(unittest.TestCase):
@@ -70,14 +81,14 @@ class Main(unittest.TestCase):
         get, run = stand_ins()
         start(get, run)
         first, *others = commands(run)
-        self.assertIn("delete rule name='BadIP'", first)
+        self.assertTrue(first.endswith("advfirewall firewall delete rule name=BadIP"), first)
         self.assertFalse([c for c in others if "delete" in c])
 
     def test_every_address_is_blocked_outgoing(self) -> None:
-        self.assertEqual(blocked("Out"), ["192.0.2.1", "192.0.2.2"])
+        self.assertEqual(blocked("out"), ["192.0.2.1", "192.0.2.2"])
 
     def test_every_address_is_blocked_incoming(self) -> None:
-        self.assertEqual(blocked("In"), ["192.0.2.1", "192.0.2.2"])
+        self.assertEqual(blocked("in"), ["192.0.2.1", "192.0.2.2"])
 
     def test_nothing_waits_for_ever(self) -> None:
         get, run = stand_ins()
@@ -85,11 +96,23 @@ class Main(unittest.TestCase):
         for call in [*get.call_args_list, *run.call_args_list]:
             self.assertEqual(call.kwargs["timeout"], 30)
 
-    def test_powershell_is_started_by_its_full_path(self) -> None:
+    def test_netsh_is_started_by_its_full_path_and_without_a_shell(self) -> None:
         get, run = stand_ins()
-        start(get, run)
+        start(get, run, folder=r"D:\Win\System32")
         for call in run.call_args_list:
-            self.assertEqual(call.args[0][0], r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe")
+            self.assertEqual(call.args[0][0], r"D:\Win\System32\netsh.exe")
+            self.assertNotIn("shell", call.kwargs)
+
+    def test_without_the_system_folder_nothing_is_started(self) -> None:
+        get, run = stand_ins()
+        with self.assertRaisesRegex(OSError, "system folder"):
+            start(get, run, folder="")
+        run.assert_not_called()
+
+    def test_a_list_without_addresses_only_deletes_the_old_rules(self) -> None:
+        get, run = stand_ins('"first_seen_utc","dst_ip","dst_port"\n# END\n')
+        start(get, run)
+        self.assertEqual(len(commands(run)), 1)
 
 
 class Failures(unittest.TestCase):
@@ -100,10 +123,18 @@ class Failures(unittest.TestCase):
         run.assert_not_called()
 
     def test_something_else_than_an_address_keeps_the_old_rules(self) -> None:
-        get, run = stand_ins(CSV.replace("192.0.2.2", "192.0.2.2; Remove-Item C:"))
-        with self.assertRaises(ValueError):
-            start(get, run)
-        run.assert_not_called()
+        for text in ("192.0.2.2; Remove-Item C:", "fe80::1%; Remove-Item C:", ""):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                get, run = stand_ins(CSV.replace("192.0.2.2", text))
+                start(get, run)
+            run.assert_not_called()
+
+    def test_an_answer_that_is_no_blocklist_keeps_the_old_rules(self) -> None:
+        for text in ("", "# only a comment\n", "<html>Try again later</html>"):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, "no column dst_ip"):
+                get, run = stand_ins(text)
+                start(get, run)
+            run.assert_not_called()
 
     def test_no_old_rules_is_no_failure(self) -> None:
         get, run = stand_ins(exit_code=lambda command: int("delete" in command))
@@ -125,14 +156,14 @@ class Failures(unittest.TestCase):
 
     def test_a_rule_that_fails_is_named_and_the_others_are_still_added(self) -> None:
         def exit_code(command: str) -> int:
-            if "Dir=In" in command and "192.0.2.2" in command:
+            if "dir=in" in command and "192.0.2.2" in command:
                 raise subprocess.TimeoutExpired(command, 30)
-            return int("Dir=Out" in command and "192.0.2.1" in command)
+            return int("dir=out" in command and "192.0.2.1" in command)
 
         get, run = stand_ins(exit_code=exit_code)
         with self.assertRaises(SystemExit) as stopped:
             start(get, run)
-        self.assertIn("Not blocked: 192.0.2.1 Out, 192.0.2.2 In.", str(stopped.exception))
+        self.assertIn("Not blocked: 192.0.2.1 out, 192.0.2.2 in.", str(stopped.exception))
         self.assertEqual(len(commands(run)), 5)
 
 

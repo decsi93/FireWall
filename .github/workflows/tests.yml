@@ -17,7 +17,7 @@ concurrency:
   cancel-in-progress: true # Checkov silently skips a file that has an expression here
 
 jobs:
-  # The tests need none of the program's packages, and Linux is fine: PowerShell and the download are stand-ins.
+  # The tests need none of the program's packages, and Linux is fine: netsh and the download are stand-ins.
   python:
     name: python # GitHub's rules for the default branch require this name
     runs-on: ubuntu-latest

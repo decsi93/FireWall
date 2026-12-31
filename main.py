@@ -1,30 +1,49 @@
 """Block the addresses on Abuse.ch's IP blocklist in the Windows firewall."""
 
+import ctypes
 from csv import reader
 from ipaddress import ip_address
+from pathlib import PureWindowsPath
 from subprocess import TimeoutExpired, run
 
 from requests import get
 
 # source = Abuse CH
 URL = "https://feodotracker.abuse.ch/downloads/ipblocklist.csv"
-POWERSHELL = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
+RULE = "name=BadIP"
 TIMEOUT = 30  # seconds, for the download and for each firewall command
+MAX_PATH = 260  # the longest path that Windows gives
 
 
 def download() -> list[str]:
     """Return the addresses on the blocklist. Raise if the answer is an error or holds something else."""
     response = get(URL, timeout=TIMEOUT)
     response.raise_for_status()
-    rows = reader(line for line in response.text.splitlines() if not line.startswith("#"))
-    return [str(ip_address(row[1])) for row in rows if row[1] != "dst_ip"]
+    rows = list(reader(line for line in response.text.splitlines() if line and not line.startswith("#")))
+    if not rows or "dst_ip" not in rows[0]:
+        message = "The blocklist has no column dst_ip"
+        raise ValueError(message)
+    column = rows[0].index("dst_ip")
+    addresses = [str(ip_address(row[column])) for row in rows[1:]]
+    if any("%" in address for address in addresses):  # an IPv6 address can end in % and any text
+        message = "The blocklist holds an address with a zone"
+        raise ValueError(message)
+    return addresses
 
 
-def firewall(command: str) -> int | None:
+def netsh() -> str:
+    """Return the full path of netsh. The folder comes from Windows: anyone can change an environment variable."""
+    folder = ctypes.create_unicode_buffer(MAX_PATH)
+    if not ctypes.windll.kernel32.GetSystemDirectoryW(folder, MAX_PATH):
+        message = "Windows doesn't say where its system folder is"
+        raise OSError(message)
+    return str(PureWindowsPath(folder.value, "netsh.exe"))
+
+
+def firewall(*arguments: str) -> int | None:
     """Run a command of Windows' firewall. Return its exit code, or None if it took too long."""
-    arguments = [POWERSHELL, "-Command", f"netsh advfirewall firewall {command}"]
     try:
-        return run(arguments, check=False, timeout=TIMEOUT).returncode
+        return run([netsh(), "advfirewall", "firewall", *arguments], check=False, timeout=TIMEOUT).returncode
     except TimeoutExpired:
         return None
 
@@ -34,12 +53,12 @@ def delete_rules() -> bool:
 
     The exit code says nothing: it is also 1 if there were no rules.
     """
-    return firewall("delete rule name='BadIP'") is not None
+    return firewall("delete", "rule", RULE) is not None
 
 
 def block(address: str, direction: str) -> bool:
-    """Add the rule for one address and one direction, "In" or "Out". Return whether that worked."""
-    return firewall(f"add rule name='BadIP' Dir={direction} Action=Block RemoteIP={address}") == 0
+    """Add the rule for one address and one direction, "in" or "out". Return whether that worked."""
+    return firewall("add", "rule", RULE, f"dir={direction}", "action=block", f"remoteip={address}") == 0
 
 
 def main() -> None:
@@ -48,7 +67,7 @@ def main() -> None:
     problems = [] if delete_rules() else ["Some old rules may still be there."]
     failed = [
         f"{address} {direction}"
-        for direction in ("Out", "In")
+        for direction in ("out", "in")
         for address in addresses
         if not block(address, direction)
     ]
